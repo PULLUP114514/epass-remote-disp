@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+project(castencoder LANGUAGES C CXX)
+include(FetchContent)
+FetchContent_Declare(x265 URL https://deb.debian.org/debian/pool/main/x/x265/x265_4.2.orig.tar.gz
+    URL_HASH SHA256=40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210
+    SOURCE_SUBDIR source)
+set(ENABLE_SHARED OFF CACHE BOOL "" FORCE)
+set(ENABLE_CLI OFF CACHE BOOL "" FORCE)
+set(ENABLE_LIBNUMA OFF CACHE BOOL "" FORCE)
+set(ENABLE_ASSEMBLY OFF CACHE BOOL "" FORCE)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_compile_options(-O2)
+FetchContent_MakeAvailable(x265)
+add_library(castencoder SHARED encoder.cpp)
+target_include_directories(castencoder PRIVATE ${x265_SOURCE_DIR}/source ${x265_BINARY_DIR})
+target_link_libraries(castencoder PRIVATE x265-static)

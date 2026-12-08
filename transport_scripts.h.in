@@ -1,0 +1,4 @@
+#pragma once
+
+static const char usb_script[] =
+  "@usb_script@";
