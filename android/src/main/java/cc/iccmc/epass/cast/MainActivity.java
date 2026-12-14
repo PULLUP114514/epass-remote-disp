@@ -158,7 +158,7 @@ public final class MainActivity extends Activity {
             }
             app.hotspotOnly(wifi.getSsid(), wifi.getPassword());
             connect();
-        } else if (raw.startsWith("https://epm.iccmc.cc/")) {
+        } else if (raw.startsWith("https://epnext.iccmc.cc/")) {
             if (app.accept(raw)) connect();
         } else {
             try { manualDialog(PairCode.privateOrigin(raw).toString()); }

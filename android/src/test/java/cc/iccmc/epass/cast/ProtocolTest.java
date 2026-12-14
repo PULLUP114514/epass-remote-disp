@@ -8,14 +8,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 public class ProtocolTest {
-    private static final String STA = "https://epm.iccmc.cc/pair#v=1&mode=sta&id=ep-67bf70947f3a"
+    private static final String STA = "https://epnext.iccmc.cc/pair#v=1&mode=sta&id=ep-67bf70947f3a"
             + "&url=http%3A%2F%2F192.168.1.42&ssid=%E6%B5%8B%E8%AF%95%20Wi-Fi&ticket=EBESExQVFhcYGRobHB0eHw";
 
     @Test public void protocolExamplesAndEscapes() {
         PairCode sta = PairCode.parse(STA);
         assertEquals("测试 Wi-Fi", sta.ssid);
         assertNull(sta.psk);
-        PairCode ap = PairCode.parse("https://epm.iccmc.cc/pair#v=1&mode=ap&id=ep-67bf70947f3a"
+        PairCode ap = PairCode.parse("https://epnext.iccmc.cc/pair#v=1&mode=ap&id=ep-67bf70947f3a"
                 + "&url=http%3A%2F%2F192.168.4.1&ssid=ePass-7F3A&psk=DemoPass2026&ticket=AAECAwQFBgcICQoLDA0ODw");
         assertEquals("192.168.4.1", ap.origin.getHost());
         assertEquals("DemoPass2026", ap.psk);
@@ -28,7 +28,7 @@ public class ProtocolTest {
         for (String invalid : new String[]{STA + "&id=other", STA + "&psk=12345678", STA + "&x=a&x=b",
                 STA.replace("v=1", "v=2"), STA.replace("mode=sta", "mode=ap"),
                 STA.replace("Hw", "Hx"), STA.replace("Hw", "Hw%3D"), STA.replace("Wi-Fi", "%ff"),
-                STA.replace("Wi-Fi", "%0"), STA.replace("Wi-Fi", "A+B"), STA.replace("epm.", "www."),
+                STA.replace("Wi-Fi", "%0"), STA.replace("Wi-Fi", "A+B"), STA.replace("epnext.", "www."),
                 STA.replace("192.168.1.42", "8.8.8.8"), STA.replace("192.168.1.42", "172.32.1.42"),
                 STA.replace("192.168.1.42", "192.168.001.42"), STA.replace("192.168.1.42", "192.168.1.256"),
                 STA.replace("192.168.1.42", "192.168.1.42%3A65536"), STA.replace("192.168.1.42", "192.168.1.42%2Fx"),

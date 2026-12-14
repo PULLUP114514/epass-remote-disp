@@ -22,7 +22,7 @@ final class PairCode {
     }
 
     static PairCode parse(String link) {
-        String prefix = "https://epm.iccmc.cc/pair#";
+        String prefix = "https://epnext.iccmc.cc/pair#";
         require(link != null && link.length() <= 8192 && link.startsWith(prefix));
         Map<String, String> fields = new HashMap<>();
         for (String field : link.substring(prefix.length()).split("&", -1)) {

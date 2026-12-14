@@ -23,7 +23,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="https" android:host="epm.iccmc.cc" android:path="/pair"/>
+                <data android:scheme="https" android:host="epnext.iccmc.cc" android:path="/pair"/>
             </intent-filter>
         </activity>
         <service android:name=".ProjectionService" android:exported="false"
