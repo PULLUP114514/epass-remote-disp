@@ -7,7 +7,7 @@
 
 enum cast_page { CAST_SCREEN, CAST_MENU, CAST_GROUPS, CAST_CHARS, CAST_MOVE_X, CAST_MOVE_Y };
 enum { MENU_INPUT, MENU_X, MENU_Y, MENU_TOUCH, MENU_RETURN, MENU_DISCONNECT, MENU_EXIT, MENU_COUNT };
-enum { WIFI_MENU_RETURN, WIFI_MENU_DISCONNECT, WIFI_MENU_CONFIGURE, WIFI_MENU_REFRESH, WIFI_MENU_EXIT, WIFI_MENU_COUNT };
+enum { WIFI_MENU_REFRESH = MENU_DISCONNECT + 1, WIFI_MENU_EXIT, WIFI_MENU_COUNT };
 enum { MENU_WIDTH = 172, RIGHT_MARGIN = 14, POPUP_WIDTH = MENU_WIDTH + RIGHT_MARGIN };
 enum { POPUP_HEIGHT = 34 * MEDIA_PICKER_ROWS + 4, SIDE_HOLD_MS = 600 };
 
@@ -82,11 +82,11 @@ static const char *item_label(void *context, int index, char *buffer, size_t siz
     };
     switch (c->page) {
     case CAST_MENU:
-        if (c->hid.fd < 0) {
+        if (c->hid.fd < 0 && index >= WIFI_MENU_REFRESH) {
             static const char *const wifi_menu[] = {
-                "收起菜单", "断开连接", "更换网络", "刷新配对码", "退出无线副屏"
+                "刷新配对码", "退出无线副屏"
             };
-            return wifi_menu[index];
+            return wifi_menu[index - WIFI_MENU_REFRESH];
         }
         if (index == MENU_TOUCH) return c->touch_enabled ? "允许触控输入：开" : "允许触控输入：关";
         return menu[index];
@@ -140,11 +140,8 @@ static void handle_menu(cast_controls_t *c, hal_key_t key)
         if (c->page == CAST_MENU) go(c, CAST_SCREEN, 0);
         else if (c->page == CAST_GROUPS) go(c, CAST_MENU, MENU_INPUT);
         else go(c, CAST_GROUPS, c->group);
-    } else if (c->page == CAST_MENU && c->hid.fd < 0) {
-        if (i == WIFI_MENU_RETURN) go(c, CAST_SCREEN, 0);
-        else if (i == WIFI_MENU_DISCONNECT) { c->action = CAST_DISCONNECT; go(c, CAST_SCREEN, 0); }
-        else if (i == WIFI_MENU_CONFIGURE) c->action = CAST_CONFIGURE;
-        else if (i == WIFI_MENU_REFRESH) { c->action = CAST_REFRESH_CODE; go(c, CAST_SCREEN, 0); }
+    } else if (c->page == CAST_MENU && c->hid.fd < 0 && i >= WIFI_MENU_REFRESH) {
+        if (i == WIFI_MENU_REFRESH) { c->action = CAST_REFRESH_CODE; go(c, CAST_SCREEN, 0); }
         else if (i == WIFI_MENU_EXIT) c->action = CAST_EXIT;
     } else if (c->page == CAST_MENU) {
         switch (i) {
@@ -176,7 +173,7 @@ static void handle_menu(cast_controls_t *c, hal_key_t key)
 static void handle_touch(cast_controls_t *c, hal_key_t key)
 {
     if (c->page == CAST_SCREEN) {
-        if (c->hid.fd < 0 || !c->video || !c->touch_enabled) return;
+        if (!c->video || !c->touch_enabled) return;
         if (key == HAL_KEY_UP || key == HAL_KEY_DOWN)
             cast_hid_move(&c->hid, 0, 0, key == HAL_KEY_UP ? 1 : -1);
         else cast_hid_click(&c->hid, key == HAL_KEY_CONFIRM ? HID_MOUSE_LEFT : HID_MOUSE_RIGHT);
@@ -206,7 +203,7 @@ static void handle_side(cast_controls_t *c, bool pressed, uint32_t now)
         if (now - c->side_at >= SIDE_HOLD_MS) return;
         cast_hid_discard(&c->hid);
         ignore_current_touch(c);
-        if (c->page == CAST_SCREEN) go(c, CAST_MENU, MENU_INPUT);
+        if (c->page == CAST_SCREEN) go(c, CAST_MENU, c->hid.fd < 0 && !c->video ? MENU_RETURN : MENU_INPUT);
         else go(c, CAST_SCREEN, 0);
     }
 }

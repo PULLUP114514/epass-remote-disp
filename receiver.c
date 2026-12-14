@@ -13,7 +13,8 @@
 #include <time.h>
 #include <unistd.h>
 #include "controls.h"
-#include "epnetwork_ui.h"
+#include "media_ui.h"
+#include <signal.h>
 #include "transport_scripts.h"
 #include "hal_display.h"
 #include "waiting.h"
@@ -383,7 +384,24 @@ static uint32_t lv_ticks(void)
     return (uint32_t)(monotonic_ns() / 1000000);
 }
 
-static int configure_wifi(void)
+static volatile sig_atomic_t wifi_exit;
+
+static void leave_wifi(int sig)
+{
+    (void)sig;
+    wifi_exit = 1;
+}
+
+static const char *mode_label(void *ctx, int index, char *buf, size_t size)
+{
+    (void)ctx;
+    (void)buf;
+    (void)size;
+    static const char *const labels[] = {"使用已保存的 Wi-Fi", "创建临时热点", "退出无线副屏"};
+    return labels[index];
+}
+
+static int choose_wifi(epnetwork_lease_t *lease, epnetwork_status_t *status)
 {
     hal_buffer_t buffer = {0};
     hal_input_t input;
@@ -393,25 +411,64 @@ static int configure_wifi(void)
     }
     input.suppress_scroll_after_hold = true;
     lv_display_t *display = NULL;
-    epnetwork_ui_t *view = NULL;
+    lv_font_t *font = NULL;
+    media_ui_t ui = {0};
+    media_picker_t picker = {0};
     int rc = -1;
     if (allocate_waiting_panel(&drm, &buffer) < 0) goto done;
     display = panel_display(&buffer);
     if (!display) goto done;
     lv_display_set_default(display);
-    view = epnetwork_ui_create_setup(lv_screen_active(), buffer.width);
-    if (!view) goto done;
-    lv_refr_now(display);
-    if (hal_display_mount_layer(&drm, HAL_DISPLAY_LAYER_UI, 0, 0, &buffer) < 0) goto done;
-    while (epnetwork_ui_update(view, epnetwork_ui_read_input(view, &input))) {
-        lv_timer_handler();
-        struct timespec delay = {.tv_nsec = 12000000};
-        nanosleep(&delay, NULL);
-    }
+    media_ui_init(&ui, buffer.width);
+    font = media_font(media_px(&ui, 17));
+    if (!font) goto done;
+    lv_obj_t *root = lv_screen_active();
+    lv_obj_set_style_text_font(root, font, 0);
+    lv_obj_t *title = lv_label_create(root);
+    lv_label_set_text(title, "无线副屏   /   选择连接方式");
+    lv_obj_set_style_text_color(title, ui.accent, 0);
+    lv_obj_set_pos(title, media_px(&ui, 22), media_px(&ui, 86));
+    lv_obj_t *message = lv_label_create(root);
+    lv_obj_set_width(message, media_px(&ui, 312));
+    lv_obj_set_pos(message, media_px(&ui, 22), media_px(&ui, 354));
+    char ssid[33];
+    bool saved = epnetwork_saved_name(ssid) == 0;
+    int selected = saved ? 0 : 1;
+    media_picker_init(&picker, &ui, root, font);
+    bool mounted = false, redraw = true;
     rc = 0;
+    while (!wifi_exit) {
+        if (redraw) {
+            media_picker_show(&picker, &ui, 338, 166, 316, 3, selected, mode_label, NULL);
+            if (!selected && saved) lv_label_set_text_fmt(message, "已保存  %s", ssid);
+            else lv_label_set_text(message, !selected ? "请先到设置 → 连接与设备 → 无线网络配网。" :
+                                   selected == 1 ? "退出副屏时自动关闭热点。" : "长按也可退出。");
+            lv_refr_now(display);
+            redraw = false;
+        }
+        if (!mounted) {
+            if (hal_display_mount_layer(&drm, HAL_DISPLAY_LAYER_UI, 0, 0, &buffer) < 0) { rc = -1; break; }
+            mounted = true;
+        }
+        media_action_t action = media_input(&ui, &input);
+        if (action == MEDIA_HOLD || (action == MEDIA_TAP && selected == 2)) break;
+        if (action == MEDIA_UP && selected > 0) { selected--; redraw = true; }
+        if (action == MEDIA_DOWN && selected < 2) { selected++; redraw = true; }
+        if (action == MEDIA_TAP && (selected || saved)) {
+            lv_label_set_text(message, selected ? "正在创建热点…" : "正在连接 Wi-Fi…");
+            lv_refr_now(display);
+            int err = epnetwork_acquire(lease, selected ? EPNETWORK_AP : EPNETWORK_STA, status);
+            if (!err) { rc = 1; break; }
+            lv_label_set_text(message, err == -EPERM ? "请先关闭飞行模式。" :
+                              err == -EBUSY ? "Wi-Fi 正在使用，请先结束当前会话。" :
+                              "连接失败，请重试或选择其他方式。");
+        }
+        lv_timer_handler();
+        nanosleep(&(struct timespec){.tv_nsec = 12000000}, NULL);
+    }
 done:
-    epnetwork_ui_destroy(view);
     if (display) lv_display_delete(display);
+    if (font) lv_freetype_font_delete(font);
     hide_panel(&drm, &buffer, HAL_DISPLAY_LAYER_UI);
     hal_input_destroy(&input);
     return rc;
@@ -435,7 +492,7 @@ static int supervise_stream(epnetwork_status_t status)
     pthread_t rx;
     bool running = false;
     int rc = CAST_EXIT;
-    for (;;) {
+    while (!wifi_exit) {
         if (!running) {
             atomic_store(&rx_done, false);
             running = pthread_create(&rx, NULL, read_session, NULL) == 0;
@@ -453,7 +510,7 @@ static int supervise_stream(epnetwork_status_t status)
             reset = true;
         }
         cast_action_t action = cast_controls_update(controls, atomic_load(&video_ready), reset, now);
-        if (action == CAST_EXIT || action == CAST_CONFIGURE) { rc = action; break; }
+        if (action == CAST_EXIT) { rc = action; break; }
         if (action == CAST_DISCONNECT) {
             if (running) {
                 close_session(rx);
@@ -473,8 +530,8 @@ static int supervise_stream(epnetwork_status_t status)
         last_refresh = now;
         epnetwork_status_t current;
         if (epnetwork_status(&current) == 0) {
-            if (current.state != EPNETWORK_READY) { rc = CAST_CONFIGURE; break; }
-            if (current.mode != status.mode || strcmp(current.url, status.url) || strcmp(current.token, status.token)) {
+            if (current.state != EPNETWORK_READY || strcmp(current.token, status.token)) break;
+            if (strcmp(current.url, status.url)) {
                 status = current;
                 *pair_code = 0;
                 redraw = true;
@@ -500,24 +557,18 @@ static int supervise_stream(epnetwork_status_t status)
     return rc;
 }
 
-static int supervise_wifi(void)
+static int supervise_wifi(bool managed)
 {
     lv_init();
     lv_tick_set_cb(lv_ticks);
     epnetwork_status_t status;
-    bool configure = epnetwork_status(&status) < 0 || status.state != EPNETWORK_READY;
-    int action;
-    do {
-        if (configure) {
-            if (configure_wifi() < 0) { action = -1; break; }
-            if (epnetwork_status(&status) < 0 || status.state != EPNETWORK_READY) {
-                action = CAST_EXIT;
-                break;
-            }
-        }
-        action = supervise_stream(status);
-        configure = action == CAST_CONFIGURE;
-    } while (configure);
+    signal(SIGTERM, leave_wifi);
+    signal(SIGINT, leave_wifi);
+    epnetwork_lease_t lease = {0};
+    int action = managed ? (epnetwork_status(&status) == 0 && status.state == EPNETWORK_READY) :
+                           choose_wifi(&lease, &status);
+    if (action > 0 && !wifi_exit) action = supervise_stream(status);
+    if (epnetwork_release(&lease) < 0) action = -1;
     lv_deinit();
     return action < 0;
 }
@@ -526,7 +577,7 @@ int main(int argc, char **argv)
 {
     if (argc == 2) {
         if (!strcmp(argv[1], "--help")) {
-            puts("用法：epass-remote-disp --usb | --wifi");
+            puts("用法：epass-remote-disp --usb | --wifi | --wifi-managed");
             return 0;
         }
         if (!strcmp(argv[1], "--usb")) {
@@ -535,9 +586,10 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    bool wifi_mode = argc == 2 && !strcmp(argv[1], "--wifi");
+    bool managed = argc == 2 && !strcmp(argv[1], "--wifi-managed");
+    bool wifi_mode = managed || (argc == 2 && !strcmp(argv[1], "--wifi"));
     if (!wifi_mode && (argc != 5 || strcmp(argv[1], "--usb-endpoints"))) {
-        fprintf(stderr, "用法：epass-remote-disp --usb | --wifi\n");
+        fprintf(stderr, "用法：epass-remote-disp --usb | --wifi | --wifi-managed\n");
         return 2;
     }
     char link_control[256] = {0};
@@ -567,7 +619,7 @@ int main(int argc, char **argv)
     }
     pthread_t worker;
     if (pthread_create(&worker, NULL, flip_loop, NULL)) return 1;
-    int rc = wifi_mode ? supervise_wifi() : supervise(ep0, hid, link_control);
+    int rc = wifi_mode ? supervise_wifi(managed) : supervise(ep0, hid, link_control);
     if (hid >= 0) close(hid);
     if (lock >= 0) close(lock);
     pthread_mutex_lock(&flip_lock);

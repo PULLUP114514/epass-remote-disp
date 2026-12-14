@@ -1,5 +1,4 @@
 #include "waiting.h"
-#include "epnetwork_ui.h"
 #include "media_ui.h"
 #include <stdio.h>
 #include <string.h>
@@ -53,7 +52,13 @@ static void wifi_lines(const media_ui_t *ui, const lv_font_t *body,
     snprintf(text, sizeof(text), "%s：%s", status->mode == EPNETWORK_AP ? "热点" : "网络", status->ssid);
     line(text, body, ui->text, x, media_px(ui, 112));
     if (*pair_code) {
-        lv_obj_t *qr = epnetwork_ui_qr_create(lv_screen_active(), media_px(ui, 204), media_px(ui, 18));
+        lv_obj_t *frame = media_panel(lv_screen_active(), lv_color_white());
+        lv_obj_set_size(frame, media_px(ui, 240), media_px(ui, 240));
+        lv_obj_t *qr = lv_qrcode_create(frame);
+        lv_qrcode_set_size(qr, media_px(ui, 204));
+        lv_qrcode_set_dark_color(qr, lv_color_black());
+        lv_qrcode_set_light_color(qr, lv_color_white());
+        lv_obj_center(qr);
         lv_obj_align(lv_obj_get_parent(qr), LV_ALIGN_TOP_MID, 0, media_px(ui, 152));
         if (lv_qrcode_update(qr, pair_code, strlen(pair_code)) != LV_RESULT_OK)
             lv_obj_delete(lv_obj_get_parent(qr));
@@ -99,7 +104,7 @@ static int waiting_screen(hal_display_t *drm, hal_buffer_t *buffer,
             } else {
                 line("请在电脑上启动 epass-cast。", body, ui.text, x, y + media_px(&ui, 82));
             }
-            line(status ? "短按实体键打开菜单 · 更换网络" : "短按实体键打开菜单",
+            line(status ? "短按实体键打开菜单 · 刷新配对码" : "短按实体键打开菜单",
                  body, ui.muted, x, h - media_px(&ui, 44));
             lv_refr_now(display);
             rc = hal_display_mount_layer(drm, layer, 0, 0, buffer);

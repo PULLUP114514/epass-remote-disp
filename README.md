@@ -1,6 +1,8 @@
 # ePass 远程副屏
 
-板端的 `/usr/bin/epass-remote-disp` 以 `--usb` 或 `--wifi` 启动。USB 连接后在 ePass 的 USB 模式选单里选「USB 副屏」。无线投屏从应用列表里的「无线副屏」进入。
+板端的 `/usr/bin/epass-remote-disp` 提供三种入口。USB 连接后在 ePass 的 USB 模式选单里选「USB 副屏」启动 `--usb`。应用列表里的「无线副屏」启动 `--wifi`。Android 管理器通过 BLE 请求主界面退出，由 S01app 启动 `--wifi-managed`，管理热点关闭后自动退出。该方式不显示网络选择页，热点由手机管理器释放。
+
+在 Android 管理器开启「投屏时使用蓝牙键鼠」并完成系统配对后，可使用下方的滚轮、按键、移动鼠标和字符输入功能。无线接收器将报告写入 D1s 的 `ble_request`，C3 通过加密 BLE HID 通知发送给管理热点所有者。扫码或手动令牌连接不启用反控。
 
 ## ePass 端操作
 
@@ -86,20 +88,20 @@ sudo udevadm control --reload-rules
 
 ## Wi-Fi
 
-打开应用列表中的「无线副屏」。Wi-Fi 已就绪时直接显示等待页，未联网时先打开共享配网页，可以加入 2.4 GHz 局域网或创建热点。电脑使用与 ePass 互通的网络。用等待页显示的地址和手动连接令牌启动 Linux 客户端。
+打开应用列表中的「无线副屏」。选择「使用已保存的 Wi-Fi」或「创建临时热点」。要保存局域网，请先到主界面「设置 → 连接与设备 → 无线网络」试连。连接失败可重试或手动选择另一种方式。电脑使用与 ePass 互通的网络。用等待页显示的地址和手动连接令牌启动 Linux 客户端。
 
 ```sh
 EPASS_WIFI_TOKEN='屏幕显示的令牌' ./epass-cast --url '屏幕显示的地址' --encoder cpu
 ```
 
-短按实体键打开菜单。「更换网络」结束当前投屏并打开配网页。等待页显示 AP/STA 组合码，票据有效期为 120 秒，可通过「刷新配对码」提前生成新码。退出无线副屏后，已连接的 Wi-Fi 继续保持。
+短按实体键打开菜单。等待页显示 AP/STA 组合码，票据有效期为 120 秒，可通过「刷新配对码」提前生成新码。手动启动时，退出副屏会释放本次连接。重新进入可另选连接方式。
 
 ### Android 手机
 
 在 Android 10 或更高版本安装 ePass 投屏。打开 ePass 的「无线副屏」，从手机 App 点「扫码连接」。扫组合码时，手机会按码内信息申请加入 ePass 热点，或通过当前局域网配对。看到设备标识后，点「开始投屏」并确认系统屏幕共享。切到其他 App 后仍可投屏，停止时手机显示设备回执的帧数。
 
-配网页的独立热点码可用于先加入 Wi-Fi。再扫组合码，或扫设备地址码并输入等待页的手动连接令牌。已在同一局域网时也可直接点「手动连接」，填写地址和屏幕上两行合计 32 位的令牌。扫码票据过期时，在 ePass 上刷新配对码。
+可以扫等待页的组合码，或按等待页提供的热点名称和密码加入 Wi-Fi。已在同一局域网时也可直接点「手动连接」，填写地址和屏幕上两行合计 32 位的令牌。扫码票据过期时，在 ePass 上刷新配对码。
 
 手机镜像使用 720×1280 的 HEVC 画面。系统编码器目标为 30 帧/秒，缺少兼容编码器时使用随 App 提供的 x265 软件编码，目标为 15 帧/秒。实际帧率随画面更新、手机性能和 Wi-Fi 吞吐变化。
 
-在 `android/` 下运行 `./gradlew assembleDebug testDebugUnitTest`。使用 JDK 17 或 21、Android SDK 36.1、NDK 27.3.13750724 和 CMake 3.22.1。首次构建会下载并校验与 Windows 客户端相同的 x265 源码。调试 APK 输出在 `build/outputs/apk/debug/ePassCast-debug.apk`。App 包名为 `cc.iccmc.epass.cast`。系统相机直接打开 App 还需域名所有者在 `epm.iccmc.cc/.well-known/assetlinks.json` 为发行签名配置关联，App 内扫码可独立使用。
+在 `android/` 下运行 `./gradlew assembleDebug testDebugUnitTest`。使用 JDK 17 或 21、Android SDK 36.1、NDK 27.3.13750724 和 CMake 3.22.1。首次构建会下载并校验与 Windows 客户端相同的 x265 源码。调试 APK 输出在 `build/outputs/apk/debug/ePassCast-debug.apk`。App 包名为 `cc.iccmc.epass.cast`。系统相机直接打开 App 还需域名所有者在 `epnext.iccmc.cc/.well-known/assetlinks.json` 为发行签名配置关联，App 内扫码可独立使用。

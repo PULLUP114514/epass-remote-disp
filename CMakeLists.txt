@@ -3,7 +3,7 @@ project(epass-remote-disp C)
 
 include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(NETWORK_UI REQUIRED IMPORTED_TARGET epnetwork-ui)
+pkg_check_modules(NETWORK REQUIRED IMPORTED_TARGET epnetwork epass-app-common)
 find_package(srgnvdec REQUIRED CONFIG)
 get_target_property(cast_features srgnvdec::srgnvdec INTERFACE_COMPILE_DEFINITIONS)
 if(NOT "SRGNVDEC_HAVE_H265=1" IN_LIST cast_features)
@@ -21,7 +21,7 @@ add_executable(epass-remote-disp receiver.c waiting.c controls.c hid.c)
 target_compile_features(epass-remote-disp PRIVATE c_std_11)
 target_compile_options(epass-remote-disp PRIVATE -Wall -Wextra)
 target_include_directories(epass-remote-disp PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(epass-remote-disp PRIVATE PkgConfig::NETWORK_UI srgnvdec::srgnvdec)
+target_link_libraries(epass-remote-disp PRIVATE PkgConfig::NETWORK srgnvdec::srgnvdec)
 target_compile_definitions(epass-remote-disp PRIVATE
   CAST_BINARY="${CMAKE_INSTALL_FULL_BINDIR}/epass-remote-disp"
   CAST_DRIVER_IMAGE="${CMAKE_INSTALL_FULL_DATADIR}/epass-remote-disp/drivers.iso")

@@ -1,5 +1,6 @@
 #include "hid.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -97,16 +98,29 @@ void cast_hid_discard(cast_hid_t *hid)
     }
 }
 
+static ssize_t send_ble(const uint8_t *report, size_t size)
+{
+    const char digits[] = "0123456789abcdef";
+    char command[8 + 2 * HID_REPORT_SIZE] = "ble-hid ";
+    for (size_t i = 0; i < size; ++i) {
+        command[8 + 2*i] = digits[report[i] >> 4];
+        command[9 + 2*i] = digits[report[i] & 15];
+    }
+    int fd = open("/sys/class/power_supply/epass-bmc/ble_request", O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t sent = write(fd, command, 8 + 2 * size);
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return sent == (ssize_t)(8 + 2 * size) ? (ssize_t)size : -1;
+}
+
 void cast_hid_flush(cast_hid_t *hid)
 {
-    if (hid->fd < 0) {
-        hid->head = hid->count = 0;
-        return;
-    }
     while (hid->count) {
         const uint8_t *report = hid->queue[hid->head];
         size_t size = report[0] == MOUSE_REPORT ? 5 : HID_REPORT_SIZE;
-        ssize_t sent = write(hid->fd, report, size);
+        ssize_t sent = hid->fd < 0 ? send_ble(report, size) : write(hid->fd, report, size);
         if (sent == (ssize_t)size) {
             hid->pressed_report = report[1] || (report[0] == KEYBOARD_REPORT && report[3]) ? report[0] : 0;
             hid->head = (hid->head + 1) % HID_QUEUE_SIZE;
