@@ -11,7 +11,7 @@ disk_loaded=0
 hid_loaded=0
 exec 8>/run/epass-usb-display.lock
 flock -n 8 || exit 1
-usbaioctl display
+prior=
 cleanup() {
     trap '' TERM INT HUP
     set +e
@@ -27,9 +27,26 @@ cleanup() {
     if [ "$disk_loaded" = 1 ]; then
         rmmod usb_f_mass_storage || echo '驱动盘模块仍被占用' >&2
     fi
+    case "$prior" in
+        '') ;;
+        greeter) usbaioctl resume ;;
+        *) usbaioctl select "$prior" || usbaioctl resume ;;
+    esac
 }
+# 两个组件可分别更新，只有不识别 display 命令时才走手动交接。
+if ! reply=$(usbaioctl display); then
+    case "$reply" in
+        "ERR usage:"*) ;;
+        *) exit 1 ;;
+    esac
+    prior=$(usbaioctl status)
+    prior=${prior#*func=}
+    prior=${prior%% *}
+    case "$prior" in greeter|epass|mtp|fido) ;; *) exit 1 ;; esac
+fi
 trap cleanup EXIT
 trap 'exit 1' TERM INT HUP
+if [ -n "$prior" ]; then usbaioctl none; fi
 mkdir -p "$g/strings/0x409" "$g/configs/c.1" "$g/functions/ffs.display" "$ffs"
 echo 0x1d6b >"$g/idVendor"
 echo 0x0205 >"$g/idProduct"
