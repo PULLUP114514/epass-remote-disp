@@ -1,0 +1,28 @@
+# CMake
+/build/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/install_manifest.txt
+/compile_commands.json
+/Makefile
+/build.ninja
+/.ninja_deps
+/.ninja_log
+
+# 副屏接收器、客户端和驱动光盘
+/transport_scripts.h
+/epass-remote-disp
+/epass-cast
+/epass-cast.tmp
+/epass-cast.exe
+/epass-cast.exe.tmp
+/windows-disk/
+/windows-source.tar.gz
+/drivers.iso
+
+# 编辑器临时文件
+*.swp
+*.swo
+*~
