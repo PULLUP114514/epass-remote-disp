@@ -9,9 +9,9 @@ ffs=/dev/ffs-display
 child=
 disk_loaded=0
 hid_loaded=0
-prior=$(usbaioctl status)
-prior=${prior#*func=}
-prior=${prior%% *}
+exec 8>/run/epass-usb-display.lock
+flock -n 8 || exit 1
+usbaioctl display
 cleanup() {
     trap '' TERM INT HUP
     set +e
@@ -27,15 +27,9 @@ cleanup() {
     if [ "$disk_loaded" = 1 ]; then
         rmmod usb_f_mass_storage || echo '驱动盘模块仍被占用' >&2
     fi
-    case "$prior" in
-        -) ;;
-        greeter) usbaioctl resume ;;
-        *) usbaioctl select "$prior" || usbaioctl resume ;;
-    esac
 }
 trap cleanup EXIT
 trap 'exit 1' TERM INT HUP
-usbaioctl none
 mkdir -p "$g/strings/0x409" "$g/configs/c.1" "$g/functions/ffs.display" "$ffs"
 echo 0x1d6b >"$g/idVendor"
 echo 0x0205 >"$g/idProduct"
@@ -76,7 +70,7 @@ hid_dev=$(cat "$hid/dev")
 ln -s "$hid" "$g/configs/c.1/input"
 mount -t functionfs display "$ffs"
 set -- /sys/class/udc/*
-"$binary" --usb-endpoints "$g/UDC" "${1##*/}" "/dev/hidg${hid_dev#*:}" &
+"$binary" --usb-endpoints "$g/UDC" "${1##*/}" "/dev/hidg${hid_dev#*:}" "$$" &
 child=$!
 wait "$child"
 child=
