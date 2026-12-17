@@ -67,6 +67,8 @@ Permission is granted to anyone to use this software for any purpose subject to 
 
 默认由桌面门户创建扩展屏，共享时在桌面确认。KDE 通过 kscreen-doctor 将新建的输出设为 720×1280、60 Hz。横放时用 `--rotate left` 或 `right`，KDE 的新输出会设为 1280×720。其他桌面可手动选择对应模式。镜像已有屏幕用 `--source monitor`，X11 桌面可用 `--source x11`。默认使用 VA-API，NVIDIA 用 `--encoder nv`，软件编码用 `--encoder cpu`。
 
+KDE 扩展屏使用默认的 `--encoder va` 时，客户端会用合成画面检测本机 GStreamer 能否切换分辨率。若检测失败或超时，客户端会自动启用兼容模式，仍由 VA-API 完成画面转换和 HEVC 编码，无需手动切换编码器。
+
 取消共享、关闭电脑客户端或拔线后，ePass 回到等待页，可再次双击开始。客户端异常消失时，设备在约 15 秒后回收旧会话。
 
 光盘上的客户端是构建机 CPU 架构的 musl 静态 C 程序，内含 libusb 和 D-Bus 客户端。编码子进程使用桌面发行版的 GStreamer 和 GPU 驱动。Debian/Ubuntu 需要 `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad`，KDE 自动设置分辨率还需要 `kscreen-doctor` 和 `jq`。可用 `gst-inspect-1.0 vah265enc` 和 `gst-inspect-1.0 vapostproc` 检查默认硬编路径。

@@ -278,8 +278,50 @@ struct options {
     unsigned limit, bitrate;
 };
 
+/* 模拟 KWin 切换模式时只更新 CAPS、不重新查询 ALLOCATION 的输入。
+ * 仅第二路屏蔽查询，让旧版 vapostproc 暴露沿用第一路上传尺寸的问题。
+ * 发行版可能回移 GStreamer 8124136a，直接检测运行时行为。 */
+static bool VaCanResize(int remote)
+{
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (!pid) {
+        close(remote);
+        int fd = open("/dev/null", O_WRONLY);
+        if (fd < 0 || dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0)
+            _exit(127);
+        if (fd > STDERR_FILENO) close(fd);
+        execlp("gst-launch-1.0", "gst-launch-1.0", "-q",
+               "concat", "name=c", "!", "vapostproc", "!",
+               "video/x-raw(memory:VAMemory),format=NV12,width=128,height=128",
+               "!", "fakesink", "sync=false",
+               "videotestsrc", "num-buffers=1", "!",
+               "video/x-raw,format=BGRA,width=256,height=128", "!", "c.",
+               "videotestsrc", "num-buffers=2", "!",
+               "video/x-raw,format=BGRA,width=128,height=256", "!",
+               "identity", "drop-allocation=true", "!", "c.", (char *)NULL);
+        _exit(127);
+    }
+
+    int status;
+    double deadline = now() + 2;
+    while (!stopping() && now() < deadline) {
+        pid_t done = waitpid(pid, &status, WNOHANG);
+        if (done == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (done < 0 && errno != EINTR) return false;
+        usleep(10000);
+    }
+    kill(pid, SIGKILL);
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    return false;
+}
+
 static pid_t encoder(const struct options *o, int remote, uint32_t node, bool kwin_virtual, int stream[2])
 {
+    bool va_compat = kwin_virtual && !strcmp(o->encoder, "va") && !VaCanResize(remote);
+    if (va_compat)
+        fprintf(stderr, "GStreamer 未通过 VA 分辨率切换检测，已启用兼容模式，保留硬件转换和编码。\n");
+
     /* 普通管道能塞进许多很小的桌面 P 帧。包模式每次写占一个槽，
      * 限到一页后，USB 背压会及时传回编码前的可丢帧队列。 */
     if (pipe2(stream, O_DIRECT | O_CLOEXEC)) return -1;
@@ -308,7 +350,9 @@ static pid_t encoder(const struct options *o, int remote, uint32_t node, bool kw
 
     const char *convert, *raw, *encode;
     if (!strcmp(o->encoder, "va")) {
-        convert = "vapostproc add-borders=true";
+        convert = va_compat ?
+            "identity drop-allocation=true ! vapostproc add-borders=true" :
+            "vapostproc add-borders=true";
         raw = "video/x-raw(memory:VAMemory),format=NV12";
         encode = "vah265enc rate-control=vbr target-usage=7 b-frames=0 ref-frames=1 num-slices=1 key-int-max=60";
     } else {
