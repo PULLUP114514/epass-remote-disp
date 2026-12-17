@@ -320,7 +320,8 @@ static pid_t encoder(const struct options *o, int remote, uint32_t node, bool kw
 {
     bool va_compat = kwin_virtual && !strcmp(o->encoder, "va") && !VaCanResize(remote);
     if (va_compat)
-        fprintf(stderr, "GStreamer 未通过 VA 分辨率切换检测，已启用兼容模式，保留硬件转换和编码。\n");
+        fprintf(stderr, "GStreamer 未通过 VA 分辨率切换检测，尝试 VA 兼容模式。\n");
+    if (stopping()) return -1;
 
     /* 普通管道能塞进许多很小的桌面 P 帧。包模式每次写占一个槽，
      * 限到一页后，USB 背压会及时传回编码前的可丢帧队列。 */
@@ -331,7 +332,11 @@ static pid_t encoder(const struct options *o, int remote, uint32_t node, bool kw
         return -1;
     }
     pid_t pid = fork();
-    if (pid != 0) { close(stream[1]); return pid; }
+    if (pid != 0) {
+        close(stream[1]);
+        if (pid < 0) close(stream[0]);
+        return pid;
+    }
     if (dup2(stream[1], STDOUT_FILENO) < 0) _exit(1);
     close(stream[0]);
     close(stream[1]);
@@ -386,33 +391,43 @@ static pid_t encoder(const struct options *o, int remote, uint32_t node, bool kw
     _exit(127);
 }
 
-static bool read_all(int fd, unsigned char *p, size_t len)
+struct reader {
+    int fd;
+    double deadline;
+    unsigned char partial[PIPE_BUF];
+    size_t offset, used;
+    bool disconnected;
+};
+
+static bool read_all(struct reader *r, unsigned char *p, size_t len)
 {
-    static unsigned char partial[PIPE_BUF];
-    static size_t offset, used;
     while (len && !stopping()) {
-        if (offset < used) {
-            size_t n = used - offset;
+        if (r->deadline && now() >= r->deadline) {
+            fprintf(stderr, "等待编码首帧超时\n");
+            return false;
+        }
+        if (r->offset < r->used) {
+            size_t n = r->used - r->offset;
             if (n > len) n = len;
-            memcpy(p, partial + offset, n);
+            memcpy(p, r->partial + r->offset, n);
             p += n;
             len -= n;
-            offset += n;
+            r->offset += n;
             continue;
         }
-        struct pollfd pollfd = {.fd=fd, .events=POLLIN};
+        struct pollfd pollfd = {.fd=r->fd, .events=POLLIN};
         int ready = poll(&pollfd, 1, 500);
         if (portal_closed()) { interrupted = 1; return false; }
         if (ready < 0 && errno == EINTR) continue;
-        if (ready < 0 || !heartbeat()) return false;
+        if (ready < 0 || !heartbeat()) { r->disconnected = true; return false; }
         if (!ready) continue;
         /* 包模式短读会丢掉余下字节；GDP 头和负载可以在同一次 writev 中。 */
-        bool buffered = len < sizeof(partial);
-        ssize_t got = buffered ? read(fd, partial, sizeof(partial)) : read(fd, p, len);
+        bool buffered = len < sizeof(r->partial);
+        ssize_t got = buffered ? read(r->fd, r->partial, sizeof(r->partial)) : read(r->fd, p, len);
         if (got <= 0) return false;
         if (buffered) {
-            offset = 0;
-            used = (size_t)got;
+            r->offset = 0;
+            r->used = (size_t)got;
         } else {
             p += got;
             len -= (size_t)got;
@@ -421,45 +436,61 @@ static bool read_all(int fd, unsigned char *p, size_t len)
     return len == 0;
 }
 
-static bool configure(void)
+static unsigned parse_config(unsigned char *config)
 {
     const char *key = "codec_data=(buffer)";
     char *hex = strstr((char *)data, key);
-    if (!hex) return false;
+    if (!hex) return 0;
     hex += strlen(key);
     unsigned n = 0;
     while (isxdigit((unsigned char)hex[0]) && isxdigit((unsigned char)hex[1])) {
         char byte[3] = {hex[0], hex[1], 0};
-        data[n++] = strtoul(byte, NULL, 16);
+        config[n++] = strtoul(byte, NULL, 16);
         hex += 2;
     }
-    return n >= 23 && packet("CFG1", data, n);
+    return n >= 23 ? n : 0;
 }
 
-static int stream_video(int fd, unsigned limit)
+static int stream_video(int fd, const struct options *o)
 {
-    bool configured = false;
+    struct reader reader = {.fd=fd, .deadline=now()+5};
+    static unsigned char config[MAX_AU/2];
+    unsigned config_len = 0, limit = o->limit;
     unsigned sent = 0;
     double first = 0;
     while (!stopping() && (!limit || sent < limit)) {
         /* GDP 1.0 用固定的网络字节序头分隔 caps 事件与完整的访问单元。 */
         unsigned char header[62];
-        if (!read_all(fd, header, sizeof(header))) break;
+        if (!read_all(&reader, header, sizeof(header))) break;
         unsigned type = (unsigned)header[4]*256 + header[5];
         uint32_t len;
         memcpy(&len, header+6, sizeof(len));
         len = ntohl(len);
-        if (header[0] != 1 || len > MAX_AU || !read_all(fd, data, len)) break;
-        if (type == 2 && !configured) {
+        if (header[0] != 1 || len > MAX_AU || !read_all(&reader, data, len)) break;
+        if (type == 2 && !sent) {
             data[len] = 0;
-            if (!configure()) break;
-            configured = true;
+            config_len = parse_config(config);
         } else if (type == 1) {
-            if (!sent) { first = now(); usb_time = 0; }
-            if (!configured || !packet("HEV1", data, len)) break;
+            if (!config_len || !len) break;
+            if (!sent) {
+                /* 等首帧完整到达，避免把失败后端的参数集发给接收器。 */
+                if (!packet("CFG1", config, config_len)) return 1;
+                reader.deadline = 0;
+                first = now();
+                usb_time = 0;
+            }
+            if (!packet("HEV1", data, len)) return 1;
+            if (!sent) {
+                const char *body = !strcmp(o->encoder, "va") ? "正在使用 VA-API 硬件编码" :
+                    !strcmp(o->encoder, "nv") ? "正在使用 NVIDIA NVENC 硬件编码" :
+                    "正在使用 CPU 软件编码（x265）";
+                fprintf(stderr, "%s\n", body);
+                notify_encoder(body);
+            }
             sent++;
         }
     }
+    if (!sent && !stopping() && !reader.disconnected) return -1;
     uint32_t shown = 0;
     if (!packet("END1", NULL, 0)) return 1;
     bool ack_ok = false;
@@ -481,7 +512,7 @@ static int stream_video(int fd, unsigned limit)
 static int usage(void)
 {
     puts("epass-cast [--url http://IP[:PORT]] [--token TOKEN] [--bitrate KBPS] "
-         "[--source virtual|monitor|x11|test] [--encoder va|nv|cpu] "
+         "[--source virtual|monitor|x11|test] [--encoder auto|va|nv|cpu] "
          "[--rotate normal|left|right|inverted] [--frames N]");
     return 2;
 }
@@ -490,7 +521,7 @@ int main(int argc, char **argv)
 {
     struct options o = {
         .source = "virtual",
-        .encoder = "va",
+        .encoder = "auto",
         .direction = "identity",
         .url = getenv("EPASS_WIFI_URL"),
         .token = getenv("EPASS_WIFI_TOKEN"),
@@ -501,7 +532,7 @@ int main(int argc, char **argv)
         if (++i >= argc) return usage();
         const char *val=argv[i];
         if (!strcmp(arg,"--source") && (!strcmp(val,"virtual") || !strcmp(val,"monitor") || !strcmp(val,"test") || !strcmp(val,"x11"))) o.source=val;
-        else if (!strcmp(arg,"--encoder") && (!strcmp(val,"va") || !strcmp(val,"nv") || !strcmp(val,"cpu"))) o.encoder=val;
+        else if (!strcmp(arg,"--encoder") && (!strcmp(val,"auto") || !strcmp(val,"va") || !strcmp(val,"nv") || !strcmp(val,"cpu"))) o.encoder=val;
         else if (!strcmp(arg,"--url")) o.url=val;
         else if (!strcmp(arg,"--token")) o.token=val;
         else if (!strcmp(arg,"--bitrate")) {
@@ -538,21 +569,38 @@ int main(int argc, char **argv)
     bool kwin_virtual = false;
     if (!strcmp(o.source,"virtual") || !strcmp(o.source,"monitor")) {
         remote = open_portal(!strcmp(o.source,"virtual"), o.direction[0]=='9', &node, &kwin_virtual);
-        if (remote < 0) {
-            packet("END1", NULL, 0);
-            uint32_t ack;
-            if (net_fd >= 0) { shutdown(net_fd, SHUT_WR); sock_read_exact(net_fd, &ack, 4); }
-            else bulk(in_ep, &ack, 4);
-            goto done;
-        }
+        if (remote < 0) goto failed;
     }
-    int stream[2];
-    pid_t pid = encoder(&o, remote, node, kwin_virtual, stream);
-    if (pid < 0) { perror("encoder"); goto done; }
-    rc = stream_video(stream[0], o.limit);
-    close(stream[0]);
-    kill(pid, SIGTERM);
-    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    const char *backends[] = {"va", "nv", "cpu"};
+    bool automatic = !strcmp(o.encoder, "auto");
+    size_t count = automatic ? sizeof(backends)/sizeof(backends[0]) : 1;
+    for (size_t i = 0; i < count && !stopping(); i++) {
+        if (automatic) o.encoder = backends[i];
+        if (portal_closed() || !heartbeat()) break;
+        /* 同一共享会话内，每个新进程需要独立的 PipeWire 连接。 */
+        if (i && remote >= 0) {
+            close(remote);
+            remote = open_remote();
+            if (remote < 0) break;
+        }
+        int stream[2];
+        fprintf(stderr, "尝试编码器 %s\n", o.encoder);
+        pid_t pid = encoder(&o, remote, node, kwin_virtual, stream);
+        if (pid < 0) { if (!stopping()) perror("encoder"); break; }
+        rc = stream_video(stream[0], &o);
+        close(stream[0]);
+        kill(pid, rc < 0 ? SIGKILL : SIGTERM);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        if (rc >= 0) goto done;
+        fprintf(stderr, "编码器 %s 未输出首帧\n", o.encoder);
+    }
+failed:
+    rc = 1;
+    if (packet("END1", NULL, 0)) {
+        uint32_t ack;
+        if (net_fd >= 0) { shutdown(net_fd, SHUT_WR); sock_read_exact(net_fd, &ack, 4); }
+        else bulk(in_ep, &ack, 4);
+    }
 done:
     if (remote >= 0) close(remote);
     close_portal();
