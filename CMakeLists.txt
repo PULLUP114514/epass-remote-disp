@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.18)
 project(epass-remote-disp C)
 
+# USB 模式会按编译时的安装路径再次启动接收器并加载驱动盘。
+if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+  set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Install prefix" FORCE)
+endif()
 include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(NETWORK REQUIRED IMPORTED_TARGET epnetwork epass-app-common)

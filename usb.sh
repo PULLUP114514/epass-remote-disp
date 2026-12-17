@@ -2,6 +2,10 @@
 set -eu
 binary=$1
 image=$2
+if [ ! -x "$binary" ]; then
+    echo "无法执行副屏接收器 $binary，请检查安装路径。" >&2
+    exit 1
+fi
 exec 9>/run/epass-remote-disp.lock
 flock -n 9 || exit 1
 g=/sys/kernel/config/usb_gadget/epass-display
