@@ -65,13 +65,15 @@ Permission is granted to anyone to use this software for any purpose subject to 
 
 将 ePass 连接到电脑，在 ePass 的 USB 模式选单里选「USB 副屏」。在 Linux 电脑上打开 **EPASS_DISPLAY** 光盘，双击 **epass-cast**，按桌面提示确认屏幕共享。第一帧到达后，ePass 会从等待提示切换到桌面画面。可通过桌面的屏幕共享指示器结束共享。
 
-默认由桌面门户创建扩展屏，共享时在桌面确认。KDE 通过 kscreen-doctor 将新建的输出设为 720×1280、60 Hz。横放时用 `--rotate left` 或 `right`，KDE 的新输出会设为 1280×720。其他桌面可手动选择对应模式。镜像已有屏幕用 `--source monitor`，X11 桌面可用 `--source x11`。默认使用 VA-API，NVIDIA 用 `--encoder nv`，软件编码用 `--encoder cpu`。
+默认由桌面门户创建扩展屏，共享时在桌面确认。KDE 通过 kscreen-doctor 将新建的输出设为 720×1280、60 Hz。横放时用 `--rotate left` 或 `right`，KDE 的新输出会设为 1280×720。其他桌面可手动选择对应模式。镜像已有屏幕用 `--source monitor`，X11 桌面可用 `--source x11`。
 
-KDE 扩展屏使用默认的 `--encoder va` 时，客户端会用合成画面检测本机 GStreamer 能否切换分辨率。若检测失败或超时，客户端会自动启用兼容模式，仍由 VA-API 完成画面转换和 HEVC 编码，无需手动切换编码器。
+Linux 客户端默认使用 `--encoder auto`，依次尝试 VA-API、NVIDIA NVENC 和 CPU（x265）。某个编码器启动失败或 5 秒内没有输出完整首帧时，客户端会尝试下一种。首帧发出后，KDE 桌面通知会显示实际使用的编码方式。投屏过程中不会自动更换编码器。用 `--encoder va`、`--encoder nv` 或 `--encoder cpu` 可固定编码器，失败时直接退出。
+
+KDE 扩展屏尝试 VA-API 时，客户端会用合成画面检测本机 GStreamer 能否切换分辨率。若检测失败或超时，客户端会自动启用兼容模式，继续尝试由 VA-API 完成画面转换和 HEVC 编码。
 
 取消共享、关闭电脑客户端或拔线后，ePass 回到等待页，可再次双击开始。客户端异常消失时，设备在约 15 秒后回收旧会话。
 
-光盘上的客户端是构建机 CPU 架构的 musl 静态 C 程序，内含 libusb 和 D-Bus 客户端。编码子进程使用桌面发行版的 GStreamer 和 GPU 驱动。Debian/Ubuntu 需要 `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad`，KDE 自动设置分辨率还需要 `kscreen-doctor` 和 `jq`。可用 `gst-inspect-1.0 vah265enc` 和 `gst-inspect-1.0 vapostproc` 检查默认硬编路径。
+光盘上的客户端是构建机 CPU 架构的 musl 静态 C 程序，内含 libusb 和 D-Bus 客户端。编码子进程使用桌面发行版的 GStreamer 和 GPU 驱动。Debian/Ubuntu 需要 `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad`，KDE 自动设置分辨率还需要 `kscreen-doctor` 和 `jq`。可用 `gst-inspect-1.0 vah265enc` 和 `gst-inspect-1.0 vapostproc` 检查 VA-API 路径，用 `gst-inspect-1.0 nvh265enc` 和 `gst-inspect-1.0 x265enc` 分别检查 NVENC 和 CPU 编码插件。
 
 USB 权限不足时，客户端通过系统授权窗口请求仅向当前用户开放本次连接的设备节点，需要主机有 polkit 认证代理、pkexec 和 setfacl。也可一次性添加以下 udev 规则并重新连接。
 

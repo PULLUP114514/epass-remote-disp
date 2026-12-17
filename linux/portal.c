@@ -120,6 +120,51 @@ static int kde(FILE *snapshot, bool before, bool landscape)
     return WIFEXITED(status) && WEXITSTATUS(status)==0 ? 0 : -1;
 }
 
+void notify_encoder(const char *body)
+{
+    DBusConnection *conn = bus ? bus : dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
+    if (!conn) return;
+    dbus_connection_set_exit_on_disconnect(conn, FALSE);
+    DBusMessage *msg = dbus_message_new_method_call("org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify");
+    if (msg) {
+        const char *app = "ePass", *icon = "video-display", *title = "ePass 副屏";
+        uint32_t id = 0;
+        int32_t timeout = 4000;
+        DBusMessageIter args, array;
+        dbus_message_set_no_reply(msg, TRUE);
+        dbus_message_iter_init_append(msg, &args);
+        dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &app);
+        dbus_message_iter_append_basic(&args, DBUS_TYPE_UINT32, &id);
+        dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &icon);
+        dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &title);
+        dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &body);
+        dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "s", &array);
+        dbus_message_iter_close_container(&args, &array);
+        dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "{sv}", &array);
+        dbus_message_iter_close_container(&args, &array);
+        dbus_message_iter_append_basic(&args, DBUS_TYPE_INT32, &timeout);
+        dbus_connection_send(conn, msg, NULL);
+        dbus_connection_flush(conn);
+        dbus_message_unref(msg);
+    }
+    if (!bus) { dbus_connection_close(conn); dbus_connection_unref(conn); }
+}
+
+int open_remote(void)
+{
+    DBusMessage *reply = call("OpenPipeWireRemote", active_session, 0, false);
+    if (!reply) return -1;
+    int fd = -1;
+    if (dbus_message_get_args(reply, NULL, DBUS_TYPE_UNIX_FD, &fd, DBUS_TYPE_INVALID) &&
+        fcntl(fd, F_SETFD, 0) < 0) {
+        close(fd);
+        fd = -1;
+    }
+    dbus_message_unref(reply);
+    return fd;
+}
+
 int open_portal(bool virtual_screen, bool landscape, uint32_t *node, bool *kwin_virtual)
 {
     DBusError error = DBUS_ERROR_INIT;
@@ -157,20 +202,18 @@ int open_portal(bool virtual_screen, bool landscape, uint32_t *node, bool *kwin_
     dbus_message_iter_recurse(&array, &item);
     dbus_message_iter_get_basic(&item, node);
     dbus_message_unref(reply);
-    reply = call("OpenPipeWireRemote", session, 0, false);
-    if (reply && dbus_message_get_args(reply, NULL, DBUS_TYPE_UNIX_FD, &fd, DBUS_TYPE_INVALID)) {
-        fcntl(fd, F_SETFD, 0);
-        if (snapshot && kde(snapshot, false, landscape)) {
-            close(fd);
-            fd = -1;
-        }
-        *kwin_virtual = snapshot != NULL && fd >= 0;
+    reply = NULL;
+    active_session = session;
+    fd = open_remote();
+    if (fd >= 0 && snapshot && kde(snapshot, false, landscape)) {
+        close(fd);
+        fd = -1;
     }
+    *kwin_virtual = snapshot != NULL && fd >= 0;
 done:
     if (snapshot) fclose(snapshot);
     if (reply) dbus_message_unref(reply);
-    if (fd >= 0) active_session = session;
-    else free(session);
+    if (fd < 0) { active_session = NULL; free(session); }
     return fd;
 }
 
