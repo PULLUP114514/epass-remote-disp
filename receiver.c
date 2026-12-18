@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/prctl.h>
 #include <time.h>
 #include <unistd.h>
 #include "controls.h"
@@ -588,7 +589,7 @@ int main(int argc, char **argv)
     }
     bool managed = argc == 2 && !strcmp(argv[1], "--wifi-managed");
     bool wifi_mode = managed || (argc == 2 && !strcmp(argv[1], "--wifi"));
-    if (!wifi_mode && (argc != 5 || strcmp(argv[1], "--usb-endpoints"))) {
+    if (!wifi_mode && (argc != 6 || strcmp(argv[1], "--usb-endpoints"))) {
         fprintf(stderr, "用法：epass-remote-disp --usb | --wifi | --wifi-managed\n");
         return 2;
     }
@@ -599,6 +600,8 @@ int main(int argc, char **argv)
         if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) < 0) return 1;
     }
     if (!wifi_mode) {
+        /* The transport shell may already have died before prctl ran. */
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() != atoi(argv[5])) return 1;
         int length = snprintf(link_control, sizeof(link_control), "/sys/class/udc/%s/soft_connect", argv[3]);
         if (length < 0 || length >= (int)sizeof(link_control)) return 2;
     }
