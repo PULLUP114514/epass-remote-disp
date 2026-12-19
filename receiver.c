@@ -402,9 +402,30 @@ static const char *mode_label(void *ctx, int index, char *buf, size_t size)
     return labels[index];
 }
 
+typedef struct {
+    hal_buffer_t buffers[2];
+    hal_buffer_t *front;
+    bool failed;
+} wifi_menu_t;
+
+static void flush_wifi_menu(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    (void)area;
+    /* 菜单、滑条动画和提示可能分区刷新。整帧画完并同步翻页后才能复用旧帧。 */
+    if (lv_display_flush_is_last(display)) {
+        wifi_menu_t *menu = lv_display_get_user_data(display);
+        hal_buffer_t *frame = &menu->buffers[pixels == menu->buffers[1].vaddr];
+        if (hal_display_mount_layer(&drm, HAL_DISPLAY_LAYER_UI, 0, 0, frame) < 0)
+            menu->failed = true;
+        else
+            menu->front = frame;
+    }
+    lv_display_flush_ready(display);
+}
+
 static int choose_wifi(epnetwork_lease_t *lease, epnetwork_status_t *status)
 {
-    hal_buffer_t buffer = {0};
+    wifi_menu_t menu = {0};
     hal_input_t input;
     if (hal_input_init_slider(&input) <= 0) {
         hal_input_destroy(&input);
@@ -416,11 +437,17 @@ static int choose_wifi(epnetwork_lease_t *lease, epnetwork_status_t *status)
     media_ui_t ui = {0};
     media_picker_t picker = {0};
     int rc = -1;
-    if (allocate_waiting_panel(&drm, &buffer) < 0) goto done;
-    display = panel_display(&buffer);
+    for (int i = 0; i < 2; ++i) {
+        hal_buffer_t buffer = {0};
+        if (allocate_waiting_panel(&drm, &buffer) < 0) goto done;
+        menu.buffers[i] = buffer;
+    }
+    display = panel_display(&menu.buffers[0], &menu.buffers[1]);
     if (!display) goto done;
+    lv_display_set_user_data(display, &menu);
+    lv_display_set_flush_cb(display, flush_wifi_menu);
     lv_display_set_default(display);
-    media_ui_init(&ui, buffer.width);
+    media_ui_init(&ui, menu.buffers[0].width);
     font = media_font(media_px(&ui, 17));
     if (!font) goto done;
     lv_obj_t *root = lv_screen_active();
@@ -436,20 +463,17 @@ static int choose_wifi(epnetwork_lease_t *lease, epnetwork_status_t *status)
     bool saved = epnetwork_saved_name(ssid) == 0;
     int selected = saved ? 0 : 1;
     media_picker_init(&picker, &ui, root, font);
-    bool mounted = false, redraw = true;
+    bool redraw = true;
     rc = 0;
-    while (!wifi_exit) {
+    while (!wifi_exit && !menu.failed) {
         if (redraw) {
             media_picker_show(&picker, &ui, 338, 166, 316, 3, selected, mode_label, NULL);
             if (!selected && saved) lv_label_set_text_fmt(message, "已保存  %s", ssid);
             else lv_label_set_text(message, !selected ? "请先到设置 → 连接与设备 → 无线网络配网。" :
                                    selected == 1 ? "退出副屏时自动关闭热点。" : "长按也可退出。");
             lv_refr_now(display);
+            if (menu.failed) break;
             redraw = false;
-        }
-        if (!mounted) {
-            if (hal_display_mount_layer(&drm, HAL_DISPLAY_LAYER_UI, 0, 0, &buffer) < 0) { rc = -1; break; }
-            mounted = true;
         }
         media_action_t action = media_input(&ui, &input);
         if (action == MEDIA_HOLD || (action == MEDIA_TAP && selected == 2)) break;
@@ -458,6 +482,7 @@ static int choose_wifi(epnetwork_lease_t *lease, epnetwork_status_t *status)
         if (action == MEDIA_TAP && (selected || saved)) {
             lv_label_set_text(message, selected ? "正在创建热点…" : "正在连接 Wi-Fi…");
             lv_refr_now(display);
+            if (menu.failed) break;
             int err = epnetwork_acquire(lease, selected ? EPNETWORK_AP : EPNETWORK_STA, status);
             if (!err) { rc = 1; break; }
             lv_label_set_text(message, err == -EPERM ? "请先关闭飞行模式。" :
@@ -470,9 +495,12 @@ static int choose_wifi(epnetwork_lease_t *lease, epnetwork_status_t *status)
 done:
     if (display) lv_display_delete(display);
     if (font) lv_freetype_font_delete(font);
-    hide_panel(&drm, &buffer, HAL_DISPLAY_LAYER_UI);
     hal_input_destroy(&input);
-    return rc;
+    if (menu.front && hide_panel(&drm, menu.front, HAL_DISPLAY_LAYER_UI) < 0) rc = -1;
+    for (int i = 0; i < 2; ++i)
+        if (menu.buffers[i].fb_id && &menu.buffers[i] != menu.front)
+            hal_display_free_buffer(&drm, HAL_DISPLAY_LAYER_UI, &menu.buffers[i]);
+    return menu.failed ? -1 : rc;
 }
 
 static int open_wifi_stream(void)
