@@ -61,6 +61,8 @@ Permission is granted to anyone to use this software for any purpose subject to 
 
 在 `buildroot-next` 下用 `make epass-remote-disp` 完成首次构建。后续可载入 `output/host/environment-setup`，再通过 `epntool sync-apps --only epass-remote-disp` 更新设备上的接收器和光盘。上板前先从「USB 副屏」返回管理接口。
 
+单独用 CMake 构建板端接收器时，安装前缀默认为 `/usr`。USB 模式会按编译时的路径再次启动接收器并加载驱动盘。若旧构建目录缓存了 `/usr/local`，请在配置时加上 `-DCMAKE_INSTALL_PREFIX=/usr` 并重新编译。
+
 ## Linux
 
 将 ePass 连接到电脑，在 ePass 的 USB 模式选单里选「USB 副屏」。在 Linux 电脑上打开 **EPASS_DISPLAY** 光盘，双击 **epass-cast**，按桌面提示确认屏幕共享。第一帧到达后，ePass 会从等待提示切换到桌面画面。可通过桌面的屏幕共享指示器结束共享。

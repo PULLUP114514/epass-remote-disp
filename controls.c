@@ -1,7 +1,6 @@
 #include "controls.h"
 #include "hid.h"
 #include "media_ui.h"
-#include "waiting.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -23,24 +22,72 @@ struct cast_controls {
     uint32_t side_at;
     cast_action_t action;
 
-    hal_buffer_t popup;
+    hal_buffer_t popup[2];
+    bool popup_mounted, popup_failed;
     lv_display_t *display;
     media_ui_t ui;
     media_picker_t picker;
     lv_font_t *font;
 };
 
+static void FlushPopup(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    (void)area;
+    /* DIRECT 模式在最后一个脏区完成后才交换缓冲。同步提交后，
+     * LVGL 才能复用上一帧，避免清空透明区域时被屏幕扫到。 */
+    if (lv_display_flush_is_last(display)) {
+        cast_controls_t *c = lv_display_get_user_data(display);
+        hal_buffer_t *frame = &c->popup[pixels == c->popup[1].vaddr];
+        if (hal_display_mount_layer(c->drm, HAL_DISPLAY_LAYER_TOP,
+                                    c->width - frame->width, media_px(&c->ui, 112), frame) < 0)
+            c->popup_failed = true;
+        else
+            c->popup_mounted = true;
+    }
+    lv_display_flush_ready(display);
+}
+
+static bool close_popup(cast_controls_t *c)
+{
+    if (c->display) lv_display_delete(c->display);
+    if (c->font) lv_freetype_font_delete(c->font);
+    c->display = NULL;
+    c->font = NULL;
+
+    int layer = HAL_DISPLAY_LAYER_TOP;
+    if (c->popup_mounted && hal_display_disable_layer_sync(c->drm, layer) < 0)
+        return false;
+    c->popup_mounted = c->popup_failed = false;
+    for (int i = 0; i < 2; ++i) {
+        if (c->popup[i].fb_id) hal_display_free_buffer(c->drm, layer, &c->popup[i]);
+        c->popup[i] = (hal_buffer_t){0};
+    }
+    return true;
+}
+
 static bool create_popup(cast_controls_t *c)
 {
     int layer = HAL_DISPLAY_LAYER_TOP;
+    if (c->popup_mounted && !close_popup(c)) return false;
     c->ui.width = c->width;
     int width = media_px(&c->ui, POPUP_WIDTH), height = media_px(&c->ui, POPUP_HEIGHT);
-    if ((!c->drm->layer[layer].used &&
-         hal_display_init_layer(c->drm, layer, width, height, HAL_DISPLAY_LAYER_MODE_ARGB8888) < 0) ||
-        (!c->popup.fb_id && hal_display_allocate_buffer(c->drm, layer, &c->popup) < 0))
+    if (!c->drm->layer[layer].used &&
+        hal_display_init_layer(c->drm, layer, width, height, HAL_DISPLAY_LAYER_MODE_ARGB8888) < 0)
         return false;
-    c->display = panel_display(&c->popup);
+    for (int i = 0; i < 2; ++i) {
+        hal_buffer_t buffer = {0};
+        if (hal_display_allocate_buffer(c->drm, layer, &buffer) < 0) return false;
+        c->popup[i] = buffer;
+    }
+    if (c->popup[0].pitch != c->popup[1].pitch || c->popup[0].size != c->popup[1].size)
+        return false;
+    c->display = lv_display_create(width, height);
     if (!c->display) return false;
+    lv_display_set_color_format(c->display, LV_COLOR_FORMAT_ARGB8888);
+    lv_display_set_buffers_with_stride(c->display, c->popup[0].vaddr, c->popup[1].vaddr,
+                                       c->popup[0].size, c->popup[0].pitch, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_user_data(c->display, c);
+    lv_display_set_flush_cb(c->display, FlushPopup);
     lv_display_set_default(c->display);
     media_ui_init(&c->ui, c->width);
     c->font = media_font(media_px(&c->ui, 15));
@@ -52,14 +99,6 @@ static bool create_popup(cast_controls_t *c)
     lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
     media_picker_init(&c->picker, &c->ui, root, c->font);
     return true;
-}
-
-static void close_popup(cast_controls_t *c)
-{
-    if (c->display) lv_display_delete(c->display);
-    if (c->font) lv_freetype_font_delete(c->font);
-    c->display = NULL;
-    c->font = NULL;
 }
 
 static int item_count(const cast_controls_t *c)
@@ -106,20 +145,13 @@ static const char *item_label(void *context, int index, char *buffer, size_t siz
 
 static bool draw_popup(cast_controls_t *c)
 {
-    int layer = HAL_DISPLAY_LAYER_TOP;
-    if (c->page == CAST_SCREEN) {
-        if (hide_panel(c->drm, &c->popup, layer) < 0) return false;
-        close_popup(c);
-        return true;
-    }
-    bool created = !c->display;
-    if (created && !create_popup(c)) return false;
+    if (c->page == CAST_SCREEN) return close_popup(c);
+    if (!c->display && !create_popup(c)) return false;
     int width = c->page == CAST_GROUPS || c->page == CAST_CHARS ? 97 : MENU_WIDTH;
     media_picker_show(&c->picker, &c->ui, MENU_WIDTH, 0, width,
                       item_count(c), c->selected, item_label, c);
     lv_refr_now(c->display);
-    return !created || hal_display_mount_layer(c->drm, layer, c->width - c->popup.width,
-                                               media_px(&c->ui, 112), &c->popup) == 0;
+    return !c->popup_failed;
 }
 
 static void go(cast_controls_t *c, enum cast_page page, int selected)
@@ -252,7 +284,6 @@ cast_action_t cast_controls_update(cast_controls_t *c, bool video, bool session_
         if (!draw_popup(c)) {
             fprintf(stderr, "USB display: unable to show controls\n");
             c->page = CAST_SCREEN;
-            hide_panel(c->drm, &c->popup, HAL_DISPLAY_LAYER_TOP);
             close_popup(c);
         }
     }
@@ -263,7 +294,6 @@ void cast_controls_destroy(cast_controls_t *c)
 {
     cast_hid_discard(&c->hid);
     cast_hid_flush(&c->hid);
-    hide_panel(c->drm, &c->popup, HAL_DISPLAY_LAYER_TOP);
     close_popup(c);
     hal_input_destroy(&c->input);
     free(c);
