@@ -30,7 +30,7 @@ struct cast_controls {
     lv_font_t *font;
 };
 
-static void FlushPopup(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+static void flush_popup(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     (void)area;
     /* DIRECT 模式在最后一个脏区完成后才交换缓冲。同步提交后，
@@ -87,7 +87,7 @@ static bool create_popup(cast_controls_t *c)
     lv_display_set_buffers_with_stride(c->display, c->popup[0].vaddr, c->popup[1].vaddr,
                                        c->popup[0].size, c->popup[0].pitch, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_user_data(c->display, c);
-    lv_display_set_flush_cb(c->display, FlushPopup);
+    lv_display_set_flush_cb(c->display, flush_popup);
     lv_display_set_default(c->display);
     media_ui_init(&c->ui, c->width);
     c->font = media_font(media_px(&c->ui, 15));

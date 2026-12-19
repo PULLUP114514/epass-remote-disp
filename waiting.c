@@ -11,14 +11,15 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     lv_display_flush_ready(display);
 }
 
-lv_display_t *panel_display(hal_buffer_t *buffer)
+lv_display_t *panel_display(hal_buffer_t *buffer, hal_buffer_t *second)
 {
+    if (second && (second->pitch != buffer->pitch || second->size != buffer->size))
+        return NULL;
     lv_display_t *display = lv_display_create(buffer->width, buffer->height);
     if (display) {
         lv_display_set_color_format(display, LV_COLOR_FORMAT_ARGB8888);
-        lv_display_set_flush_cb(display, flush);
-        lv_display_set_buffers_with_stride(display, buffer->vaddr, NULL, buffer->size,
-                                           buffer->pitch, LV_DISPLAY_RENDER_MODE_DIRECT);
+        lv_display_set_buffers_with_stride(display, buffer->vaddr, second ? second->vaddr : NULL,
+                                           buffer->size, buffer->pitch, LV_DISPLAY_RENDER_MODE_DIRECT);
     }
     return display;
 }
@@ -85,8 +86,9 @@ static int waiting_screen(hal_display_t *drm, hal_buffer_t *buffer,
     int layer = HAL_DISPLAY_LAYER_UI, w = buffer->width, h = buffer->height;
     int rc = -1;
     lv_display_t *previous = lv_display_get_default();
-    lv_display_t *display = panel_display(buffer);
+    lv_display_t *display = panel_display(buffer, NULL);
     if (display) {
+        lv_display_set_flush_cb(display, flush);
         lv_display_set_default(display);
         media_ui_t ui = {0};
         media_ui_init(&ui, w);
