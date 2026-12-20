@@ -69,7 +69,7 @@ Permission is granted to anyone to use this software for any purpose subject to 
 
 默认由桌面门户创建扩展屏，共享时在桌面确认。KDE 通过 kscreen-doctor 将新建的输出设为 720×1280、60 Hz。横放时用 `--rotate left` 或 `right`，KDE 的新输出会设为 1280×720。其他桌面可手动选择对应模式。镜像已有屏幕用 `--source monitor`，X11 桌面可用 `--source x11`。
 
-Linux 客户端默认使用 `--encoder auto`，依次尝试 VA-API、NVIDIA NVENC 和 CPU（x265）。某个编码器启动失败或 5 秒内没有输出完整首帧时，客户端会尝试下一种。首帧发出后，KDE 桌面通知会显示实际使用的编码方式。投屏过程中不会自动更换编码器。用 `--encoder va`、`--encoder nv` 或 `--encoder cpu` 可固定编码器，失败时直接退出。
+Linux 客户端默认使用 `--encoder auto`，依次尝试 VA-API、NVIDIA NVENC 和 CPU（x265）。某个编码器启动失败或 5 秒内没有输出完整首帧时，客户端会尝试下一种。首帧发出后，KDE 桌面通知会显示实际使用的编码方式。投屏过程中不会自动更换编码器。结束投屏时，客户端先通知编码器退出，等待半秒后仍未结束则强制停止。若再等半秒仍未退出，客户端会报告超时并继续释放显示、网络和 USB 资源。用 `--encoder va`、`--encoder nv` 或 `--encoder cpu` 可固定编码器，失败时直接退出。
 
 KDE 扩展屏尝试 VA-API 时，客户端会用合成画面检测本机 GStreamer 能否切换分辨率。若检测失败或超时，客户端会自动启用兼容模式，继续尝试由 VA-API 完成画面转换和 HEVC 编码。
 
