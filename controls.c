@@ -1,14 +1,14 @@
 #include "controls.h"
 #include "hid.h"
 #include "media_ui.h"
+#include <epass-ime/epass_ime_hal.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-enum cast_page { CAST_SCREEN, CAST_MENU, CAST_GROUPS, CAST_CHARS, CAST_MOVE_X, CAST_MOVE_Y };
+enum cast_page { CAST_SCREEN, CAST_MENU, CAST_MOVE_X, CAST_MOVE_Y };
 enum { MENU_INPUT, MENU_X, MENU_Y, MENU_TOUCH, MENU_RETURN, MENU_DISCONNECT, MENU_EXIT, MENU_COUNT };
 enum { WIFI_MENU_REFRESH = MENU_DISCONNECT + 1, WIFI_MENU_EXIT, WIFI_MENU_COUNT };
-enum { MENU_WIDTH = 172, RIGHT_MARGIN = 14, POPUP_WIDTH = MENU_WIDTH + RIGHT_MARGIN };
-enum { POPUP_HEIGHT = 34 * MEDIA_PICKER_ROWS + 4, SIDE_HOLD_MS = 600 };
+enum { MENU_WIDTH = 172, POPUP_HEIGHT = 456, SIDE_HOLD_MS = 600 };
 
 struct cast_controls {
     hal_display_t *drm;
@@ -16,8 +16,8 @@ struct cast_controls {
     hal_input_t input;
     cast_hid_t hid;
     enum cast_page page;
-    int selected, group;
-    bool uppercase, touch_enabled, video, ignore_touch;
+    int selected;
+    bool touch_enabled, video, ignore_touch;
     bool side_down, dirty;
     uint32_t side_at;
     cast_action_t action;
@@ -39,7 +39,7 @@ static void flush_popup(lv_display_t *display, const lv_area_t *area, uint8_t *p
         cast_controls_t *c = lv_display_get_user_data(display);
         hal_buffer_t *frame = &c->popup[pixels == c->popup[1].vaddr];
         if (hal_display_mount_layer(c->drm, HAL_DISPLAY_LAYER_TOP,
-                                    c->width - frame->width, media_px(&c->ui, 112), frame) < 0)
+                                    0, 0, frame) < 0)
             c->popup_failed = true;
         else
             c->popup_mounted = true;
@@ -49,6 +49,7 @@ static void flush_popup(lv_display_t *display, const lv_area_t *area, uint8_t *p
 
 static bool close_popup(cast_controls_t *c)
 {
+    epass_ime_close();
     if (c->display) lv_display_delete(c->display);
     if (c->font) lv_freetype_font_delete(c->font);
     c->display = NULL;
@@ -70,7 +71,7 @@ static bool create_popup(cast_controls_t *c)
     int layer = HAL_DISPLAY_LAYER_TOP;
     if (c->popup_mounted && !close_popup(c)) return false;
     c->ui.width = c->width;
-    int width = media_px(&c->ui, POPUP_WIDTH), height = media_px(&c->ui, POPUP_HEIGHT);
+    int width = c->width, height = media_px(&c->ui, POPUP_HEIGHT);
     if (!c->drm->layer[layer].used &&
         hal_display_init_layer(c->drm, layer, width, height, HAL_DISPLAY_LAYER_MODE_ARGB8888) < 0)
         return false;
@@ -105,8 +106,6 @@ static int item_count(const cast_controls_t *c)
 {
     switch (c->page) {
     case CAST_MENU: return c->hid.fd < 0 ? WIFI_MENU_COUNT : MENU_COUNT;
-    case CAST_GROUPS: return media_keyboard_group_count();
-    case CAST_CHARS: return media_keyboard_char_count(c->group);
     case CAST_MOVE_X:
     case CAST_MOVE_Y: return 3;
     default: return 0;
@@ -115,6 +114,8 @@ static int item_count(const cast_controls_t *c)
 
 static const char *item_label(void *context, int index, char *buffer, size_t size)
 {
+    (void)buffer;
+    (void)size;
     const cast_controls_t *c = context;
     static const char *const menu[] = {
         "输入字符", "移动鼠标 X 轴", "移动鼠标 Y 轴", NULL, "收起菜单", "断开连接", "退出 USB 副屏"
@@ -129,11 +130,6 @@ static const char *item_label(void *context, int index, char *buffer, size_t siz
         }
         if (index == MENU_TOUCH) return c->touch_enabled ? "允许触控输入：开" : "允许触控输入：关";
         return menu[index];
-    case CAST_GROUPS:
-        return media_keyboard_group_label(index, c->uppercase, buffer, size);
-    case CAST_CHARS:
-        snprintf(buffer, size, "%c", media_keyboard_char(c->group, index, c->uppercase));
-        return buffer;
     case CAST_MOVE_X:
     case CAST_MOVE_Y:
         if (index == 0) return menu[c->page == CAST_MOVE_X ? MENU_X : MENU_Y];
@@ -147,9 +143,9 @@ static bool draw_popup(cast_controls_t *c)
 {
     if (c->page == CAST_SCREEN) return close_popup(c);
     if (!c->display && !create_popup(c)) return false;
-    int width = c->page == CAST_GROUPS || c->page == CAST_CHARS ? 97 : MENU_WIDTH;
-    media_picker_show(&c->picker, &c->ui, MENU_WIDTH, 0, width,
-                      item_count(c), c->selected, item_label, c);
+    if (epass_ime_active()) media_visible(c->picker.panel,false);
+    else media_picker_show(&c->picker, &c->ui, 346, 112, MENU_WIDTH,
+                           item_count(c), c->selected, item_label, c);
     lv_refr_now(c->display);
     return !c->popup_failed;
 }
@@ -162,6 +158,26 @@ static void go(cast_controls_t *c, enum cast_page page, int selected)
     c->dirty = true;
 }
 
+static bool keyboard_output(void *ctx, ime_event_t event, const char *text)
+{
+    cast_controls_t *c = ctx;
+    if (event == IME_CANCEL) { go(c,CAST_MENU,MENU_INPUT); return true; }
+    if (!c->video || c->hid.count > HID_QUEUE_SIZE-2) return false;
+    char ch;
+    switch (event) {
+    case IME_TEXT:
+        if (!text[0] || text[1] || (unsigned char)text[0] >= 127) return false;
+        ch = text[0];
+        break;
+    case IME_ENTER: ch = '\n'; break;
+    case IME_TAB: ch = '\t'; break;
+    case IME_BACKSPACE: ch = '\b'; break;
+    default: return false;
+    }
+    cast_hid_key(&c->hid,ch);
+    return true;
+}
+
 static void handle_menu(cast_controls_t *c, hal_key_t key)
 {
     int i = c->selected;
@@ -169,15 +185,23 @@ static void handle_menu(cast_controls_t *c, hal_key_t key)
         c->selected = LV_CLAMP(0, i + (key == HAL_KEY_DOWN ? 1 : -1), item_count(c) - 1);
         c->dirty |= c->selected != i;
     } else if (key == HAL_KEY_CANCEL) {
-        if (c->page == CAST_MENU) go(c, CAST_SCREEN, 0);
-        else if (c->page == CAST_GROUPS) go(c, CAST_MENU, MENU_INPUT);
-        else go(c, CAST_GROUPS, c->group);
+        go(c, CAST_SCREEN, 0);
     } else if (c->page == CAST_MENU && c->hid.fd < 0 && i >= WIFI_MENU_REFRESH) {
         if (i == WIFI_MENU_REFRESH) { c->action = CAST_REFRESH_CODE; go(c, CAST_SCREEN, 0); }
         else if (i == WIFI_MENU_EXIT) c->action = CAST_EXIT;
     } else if (c->page == CAST_MENU) {
         switch (i) {
-        case MENU_INPUT: go(c, CAST_GROUPS, c->group); break;
+        case MENU_INPUT:
+            if (c->display && c->video) {
+                lv_display_set_default(c->display);
+                if (epass_ime_attach(&c->input,&(ime_config_t){
+                        .mode=IME_HID,.title="投屏 · HID",.output=keyboard_output,.ctx=c})) {
+                    c->dirty = true;
+                    break;
+                }
+            }
+            if (c->video) fprintf(stderr, "Unable to open epass-ime\n");
+            break;
         case MENU_X: go(c, CAST_MOVE_X, 0); break;
         case MENU_Y: go(c, CAST_MOVE_Y, 0); break;
         case MENU_TOUCH: c->touch_enabled = !c->touch_enabled; c->dirty = true; break;
@@ -188,17 +212,6 @@ static void handle_menu(cast_controls_t *c, hal_key_t key)
             break;
         case MENU_EXIT: c->action = CAST_EXIT; break;
         }
-    } else if (c->page == CAST_GROUPS) {
-        static const char keys[] = {'\n', ' ', '\b', '\t'};
-        c->group = i;
-        if (i == MEDIA_KEYBOARD_CASE) {
-            c->uppercase = !c->uppercase;
-            c->group = MEDIA_KEYBOARD_FIRST_GROUP;
-            go(c, CAST_GROUPS, c->group);
-        } else if (i >= MEDIA_KEYBOARD_FIRST_GROUP) go(c, CAST_CHARS, 0);
-        else if (c->video) cast_hid_key(&c->hid, keys[i]);
-    } else if (c->video) {
-        cast_hid_key(&c->hid, media_keyboard_char(c->group, i, c->uppercase));
     }
 }
 
@@ -259,6 +272,10 @@ cast_controls_t *cast_controls_create(hal_display_t *drm, int hid_fd)
 cast_action_t cast_controls_update(cast_controls_t *c, bool video, bool session_changed, uint32_t now)
 {
     if (session_changed || video != c->video) {
+        if (epass_ime_active()) {
+            epass_ime_close();
+            go(c,CAST_SCREEN,0);
+        }
         cast_hid_discard(&c->hid);
         ignore_current_touch(c);
         c->video = video;
@@ -279,6 +296,7 @@ cast_action_t cast_controls_update(cast_controls_t *c, bool video, bool session_
     }
     if (c->action != CAST_CONTINUE) cast_hid_discard(&c->hid);
     cast_hid_flush(&c->hid);
+    if (epass_ime_dirty() && c->display) c->dirty = true;
     if (c->dirty) {
         c->dirty = false;
         if (!draw_popup(c)) {
